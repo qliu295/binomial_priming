@@ -204,3 +204,83 @@ table3 <- vs_network(heldout, filter(heldout, model == "network")) %>%
                    r_5fold_B_primed = c(cv_r(cv$net)[3], cv_r(cv$reg)[3])),
             by = "model")
 save_table(table3, "Table3_network_vs_regression.csv")
+
+
+# ---- Word frequency folded into one term, as in Morgan & Levy's ProdPref ----
+# ProdPref (log-odds) = L_acc + c x WordFreqDiff, with c from Morgan & Levy's Freq weight or from our neutral choices.
+# Network: the prime shifts ProdPref by p log-odds (5 parameters). Regression (3): ProdPref replaces WordFreqDiff,
+# Sem_acc and Length. Same 10 splits; compared with the models that keep word frequency separate.
+
+ml_c <- w[["constraint_FreqAB"]] * coef(lm(constraint_FreqAB ~ WordFreqDiff, data = items[is_ml, ]))[[2]]
+our_c <- function(train) {
+  x <- filter(train, condition == "neutral") %>% mutate(L_acc = items$L_acc[match(item_AB, items$item_AB)])
+  b <- coef(glm(chose_AB ~ L_acc + WordFreqDiff, data = x, family = binomial))
+  b[["WordFreqDiff"]] / b[["L_acc"]]
+}
+fold_freq <- function(x, cc) {
+  x$PP <- items$L_acc[match(x$item_AB, items$item_AB)] + cc * x$WordFreqDiff
+  x$WordFreqDiff <- plogis(x$PP) - .5
+  if ("Prime" %in% names(x)) x$PrimedWordFreqDiff <- sign(x$Prime) * x$WordFreqDiff
+  x
+}
+run_folded <- function(x, th, prime) {    # th = c(s, b0, log b1, p, log k)
+  s <- th[1]; b0 <- th[2]; b1 <- exp(th[3]); p <- th[4]; k <- exp(th[5])
+  pp <- x$PP + p * (prime == "A") - p * (prime == "B")
+  act <- settle(cbind(NET$rest + s * pp / 2, NET$rest - s * pp / 2, NET$rest), exp(b0 + b1 * x$zAB), exp(b0 + b1 * x$zBA))
+  plogis(k * (act[, 1] - act[, 2]))
+}
+fit_folded <- function(x, cc) {
+  fit_net_from(lapply(c(.5, 1.5, 4), function(m) c(net$par[1] / cc, net$par[2:3], m * cc, net$par[5])), x, run = run_folded)
+}
+
+jobs <- expand.grid(seed = 1:10, weight = c("Morgan & Levy's weight", "weight from our data"), stringsAsFactors = FALSE)
+folded <- bind_rows(par_lapply(seq_len(nrow(jobs)), function(j) {
+  seed <- jobs$seed[j]
+  test_i <- split_items(seed)
+  test <- items[test_i, ]
+  train <- filter(trials, !item_AB %in% test$item_AB)
+  cc <- if (jobs$weight[j] == "Morgan & Levy's weight") ml_c else our_c(train)
+  n <- fit_folded(fold_freq(items[-test_i, ], cc), cc)
+  m <- fit_all_slopes(M3_TERMS_NO_SEM_LEN, fold_freq(train, cc))
+  tibble(seed, weight = jobs$weight[j], c = cc, model = c("network", "regression (3)"),
+         test_LL = c(heldout_ll(pred_net(n$par, fold_freq(test, cc), run = run_folded), test),
+                     heldout_ll(pred_reg(m, fold_freq(test, cc)), test)))
+}))
+save_table(folded %>%
+             left_join(select(heldout, seed, model, separate = test_LL), by = c("seed", "model")) %>%
+             group_by(weight, model) %>%
+             summarise(mean_heldout_LL = mean(test_LL), folded_minus_separate = mean(test_LL - separate),
+                       splits_folded_worse = sum(test_LL < separate), .groups = "drop"),
+           "word_frequency_folded_heldout.csv")
+
+
+# ---- Idioms (Table 4) ----
+# The idiom's first word gets the prime's extra uses in every condition; no new parameter.
+
+IDIOMS <- c("day and age", "arts and crafts", "flesh and blood", "odds and ends", "trial and error",
+            "law and order", "rock and roll", "twists and turns")
+reversed <- sub("(.*) and (.*)", "\\2 and \\1", IDIOMS)
+items$idiom_A <- as.numeric(items$item_AB %in% IDIOMS)
+items$idiom_B <- as.numeric(items$item_AB %in% reversed)
+stopifnot(sum(items$idiom_A + items$idiom_B) == 8)
+
+net_idiom <- fit_net_from(lapply(c(0, -.5, .5), function(d) net$par + c(0, 0, 0, d, 0, 0)), items, idiom = TRUE)
+
+i <- which(items$idiom_A + items$idiom_B > 0)
+first <- items$idiom_A[i] == 1
+in_idiom_order <- function(p) {
+  100 * tibble(neutral = ifelse(first, p$nc[i], 1 - p$nc[i]),
+               first_word_primed = ifelse(first, p$c1[i], 1 - p$c2[i]),
+               second_word_primed = ifelse(first, p$c2[i], 1 - p$c1[i]))
+}
+table4 <- bind_rows(lapply(list(people = list(nc = items$p_nc, c1 = items$p_c1, c2 = items$p_c2),
+                                `activation model` = pred_net(net$par, items),
+                                `with idiom boost` = pred_net(net_idiom$par, items, idiom = TRUE)),
+                           function(p) tibble(idiom = coalesce(IDIOMS[match(items$item_AB[i], IDIOMS)],
+                                                               IDIOMS[match(items$item_AB[i], reversed)]),
+                                              in_idiom_order(p))),
+                    .id = "source") %>%
+  arrange(match(idiom, IDIOMS))
+save_table(table4, "Table4_idioms.csv")
+save_table(tibble(model = c("activation model", "with idiom boost"), logLik_all_items = -c(net$value, net_idiom$value)),
+           "idiom_boost_fit.csv")

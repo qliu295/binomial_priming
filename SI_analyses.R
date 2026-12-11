@@ -70,7 +70,7 @@ describe <- function(model, p, logLik) {
 }
 save_table(bind_rows(describe("people", list(nc = items$p_nc, c1 = items$p_c1, c2 = items$p_c2), NA),
                      describe("interactive network", pred_net(net$par, items), -net$value),
-                     describe("non-interactive network", pred_net(ni$par, items, FALSE), -ni$value)),
+                     describe("non-interactive network", pred_net(ni$par, items, interactive = FALSE), -ni$value)),
            "Table_A11_noninteractive_all_items.csv")
 
 
@@ -87,7 +87,7 @@ heldout <- bind_rows(par_lapply(1:10, function(seed) {
                    "regression (3) without Sem_acc and Length", "build-down regression"),
          test_LL = c(heldout_ll(pred_net(n6$par, test), test),
                      heldout_ll(pred_net(n5$par, test), test),
-                     heldout_ll(pred_net(fit_ni(items[-test_i, ])$par, test, FALSE), test),
+                     heldout_ll(pred_net(fit_ni(items[-test_i, ])$par, test, interactive = FALSE), test),
                      heldout_ll(pred_reg(fit_all_slopes(M3_TERMS_NO_SEM_LEN, train), test), test),
                      heldout_ll(pred_reg(fit_all_slopes(builddown_terms, train), test), test)))
 }))

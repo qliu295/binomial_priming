@@ -136,7 +136,7 @@ tidy_glmer <- function(m, table) {
 
 save_table <- function(x, file) {
   write_csv(x, file.path(OUT, file))
-  print(as.data.frame(mutate(x, across(where(is.numeric), ~ signif(.x, 3)))))
+  print(as.data.frame(x), digits = 4)
 }
 
 # Uncorrelated by-participant slopes for every term, by-item intercepts (model (3) and the build-down model)
@@ -196,17 +196,9 @@ items$zBA <- (log(items$expBA + 1) - mean(log_exp)) / sd(log_exp)
 items$FA <- items$COCA_freq_WordA
 items$FB <- items$COCA_freq_WordB
 
-# th = c(f, b0, log b1, log q, log k, a); a = 0 if th has five values.
-# interactive = FALSE: no links between phrase and words; the phrase's support is added at the choice (SI A.11).
-run_net <- function(x, th, prime, interactive = TRUE) {
-  f <- th[1]; b0 <- th[2]; b1 <- exp(th[3]); q <- exp(th[4]); k <- exp(th[5])
-  a <- if (length(th) > 5) th[6] else 0
-  boost <- q * (x$FA + x$FB)
-  D <- log10(x$FA + boost * (prime == "A")) - log10(x$FB + boost * (prime == "B"))
-  rest <- cbind(NET$rest + f * D / 2 + a * x$L_acc / 2, NET$rest - f * D / 2 - a * x$L_acc / 2, NET$rest)
-  input <- cbind(rep(NET$task_in, nrow(x)), rep(NET$task_in, nrow(x)), 0)
-  supA <- exp(b0 + b1 * x$zAB)
-  supB <- exp(b0 + b1 * x$zBA)
+# Let the three units settle; rest = resting levels (word A, word B, phrase), supA/supB = phrase-to-word support
+settle <- function(rest, supA, supB, interactive = TRUE) {
+  input <- cbind(rep(NET$task_in, nrow(rest)), rep(NET$task_in, nrow(rest)), 0)
   act <- rest
   for (cycle in seq_len(NET$cycles)) {
     out <- pmax(act, 0)
@@ -220,14 +212,32 @@ run_net <- function(x, th, prime, interactive = TRUE) {
     change <- net * (up * (NET$amax - act) + (!up) * (act - NET$amin)) - NET$decay * (act - rest)
     act <- pmin(pmax(act + NET$dt * change, NET$amin), NET$amax)
   }
+  act
+}
+
+# th = c(f, b0, log b1, log q, log k, a); a = 0 if th has five values.
+# interactive = FALSE: no links between phrase and words; the phrase's support is added at the choice (SI A.11).
+# idiom = TRUE: the first word of an idiom gets the prime's extra uses in every condition (Table 4).
+run_net <- function(x, th, prime, interactive = TRUE, idiom = FALSE) {
+  f <- th[1]; b0 <- th[2]; b1 <- exp(th[3]); q <- exp(th[4]); k <- exp(th[5])
+  a <- if (length(th) > 5) th[6] else 0
+  boost <- q * (x$FA + x$FB)
+  idA <- if (idiom) boost * x$idiom_A else 0
+  idB <- if (idiom) boost * x$idiom_B else 0
+  D <- log10(x$FA + idA + boost * (prime == "A")) - log10(x$FB + idB + boost * (prime == "B"))
+  rest <- cbind(NET$rest + f * D / 2 + a * x$L_acc / 2, NET$rest - f * D / 2 - a * x$L_acc / 2, NET$rest)
+  supA <- exp(b0 + b1 * x$zAB)
+  supB <- exp(b0 + b1 * x$zBA)
+  act <- settle(rest, supA, supB, interactive)
   margin <- k * (act[, 1] - act[, 2])
   if (!interactive) margin <- margin + supA - supB
   plogis(margin)
 }
 
-pred_net <- function(th, x, interactive = TRUE) {
+# Predictions in the three conditions; ... goes to run (e.g. interactive, idiom)
+pred_net <- function(th, x, ..., run = run_net) {
   n <- nrow(x)
-  p <- run_net(x[rep(seq_len(n), 3), ], th, rep(c("none", "A", "B"), each = n), interactive)
+  p <- run(x[rep(seq_len(n), 3), ], th, rep(c("none", "A", "B"), each = n), ...)
   list(nc = p[1:n], c1 = p[n + 1:n], c2 = p[2 * n + 1:n])
 }
 
@@ -235,15 +245,15 @@ binom_ll <- function(k, n, p) dbinom(k, n, pmin(pmax(p, 1e-6), 1 - 1e-6), log = 
 item_loglik <- function(p, x) binom_ll(x$k_nc, x$n_nc, p$nc) + binom_ll(x$k_c1, x$n_c1, p$c1) + binom_ll(x$k_c2, x$n_c2, p$c2)
 heldout_ll <- function(p, x) sum(item_loglik(p, x))
 
-net_nll <- function(th, x, interactive = TRUE) {
-  v <- -sum(item_loglik(pred_net(th, x, interactive), x))
+net_nll <- function(th, x, ...) {
+  v <- -sum(item_loglik(pred_net(th, x, ...), x))
   if (is.finite(v)) v else 1e10
 }
 
-fit_net_from <- function(starts, x, interactive = TRUE) {
+fit_net_from <- function(starts, x, ...) {
   fits <- lapply(starts, function(s) {
-    nm <- optim(s, net_nll, x = x, interactive = interactive, control = list(maxit = 3000))
-    optim(nm$par, net_nll, x = x, interactive = interactive, method = "BFGS", control = list(maxit = 300))
+    nm <- optim(s, net_nll, x = x, ..., control = list(maxit = 3000))
+    optim(nm$par, net_nll, x = x, ..., method = "BFGS", control = list(maxit = 300))
   })
   fits[[which.min(sapply(fits, `[[`, "value"))]]
 }
